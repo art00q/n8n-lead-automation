@@ -1,0 +1,644 @@
+{
+  "name": "Lead intake and scoring",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Заявки с формы\n\n1. Импортируйте этот workflow.\n2. Укажите `OPENAI_*`, `TELEGRAM_*` и `GOOGLE_SHEET_*` в `.env`.\n3. В ноде **Append to Google Sheets** подключите свой Google-аккаунт.\n4. Активируйте workflow и шлите POST на `/webhook/lead`.\n\nБаза ИИ задаётся через `OPENAI_BASE_URL`, поэтому подходят OpenAI, Groq и OpenRouter.",
+        "height": 400,
+        "width": 340,
+        "color": 5
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -420,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "lead-form-intake"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst body = raw.body && typeof raw.body === 'object' ? raw.body : raw;\n\nconst pick = (...keys) => {\n  for (const key of keys) {\n    const value = body[key];\n    if (value !== undefined && value !== null && String(value).trim() !== '') {\n      return String(value).trim();\n    }\n  }\n  return '';\n};\n\nconst name = pick('name', 'full_name', 'client_name', 'fio', 'имя');\nconst emailRaw = pick('email', 'e-mail', 'mail', 'почта');\nconst phoneRaw = pick('phone', 'tel', 'telephone', 'телефон');\nconst message = pick('message', 'comment', 'text', 'description', 'сообщение', 'комментарий');\nconst source = pick('source', 'utm_source', 'источник') || 'web-form';\nconst budget = pick('budget', 'budget_raw', 'чек', 'бюджет');\n\nconst errors = [];\nif (!name) {\n  errors.push('Укажите имя');\n}\n\nconst email = emailRaw.toLowerCase();\nif (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {\n  errors.push('Некорректный email');\n}\n\nlet phone = '';\nif (phoneRaw) {\n  const onlyDigits = phoneRaw.replace(/\\D/g, '');\n  if (onlyDigits.length === 11 && onlyDigits.startsWith('8')) {\n    phone = '+7' + onlyDigits.slice(1);\n  } else if (onlyDigits.length === 11 && onlyDigits.startsWith('7')) {\n    phone = '+' + onlyDigits;\n  } else if (onlyDigits.length === 10) {\n    phone = '+7' + onlyDigits;\n  } else if (onlyDigits.length >= 10 && onlyDigits.length <= 15) {\n    phone = '+' + onlyDigits;\n  } else {\n    errors.push('Некорректный телефон');\n  }\n}\n\nif (!phone && !email) {\n  errors.push('Нужен телефон или email');\n}\n\nif (!message || message.length < 5) {\n  errors.push('Опишите задачу чуть подробнее');\n}\n\nreturn [{\n  json: {\n    valid: errors.length === 0,\n    errors,\n    received_at: new Date().toISOString(),\n    name,\n    phone,\n    email,\n    message,\n    source,\n    budget,\n  },\n}];"
+      },
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "Normalize Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000004",
+      "name": "Lead Is Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconsole.log('Invalid lead', JSON.stringify({ errors: item.errors, name: item.name, source: item.source }));\nreturn [{\n  json: {\n    ok: false,\n    errors: item.errors || ['Заявка не прошла проверку'],\n    received_at: item.received_at,\n  },\n}];"
+      },
+      "id": "00000000-0000-4000-8000-000000000005",
+      "name": "Log Invalid Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, errors: $json.errors }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000006",
+      "name": "Respond Invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1040,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\\/$/, '') + '/chat/completions' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.OPENAI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.OPENAI_MODEL || 'gpt-4o-mini', temperature: 0.2, response_format: { type: 'json_object' }, messages: [ { role: 'system', content: \"Ты квалифицируешь входящие заявки с формы. Верни только JSON без markdown: {\\\"score\\\":\\\"hot|warm|cold\\\",\\\"summary\\\":\\\"одно-два предложения\\\",\\\"reasons\\\":[\\\"причина\\\"]}. Правила: hot — есть контакт, понятный запрос, намёк на бюджет или срок, человек готов обсуждать работу, это не спам. warm — запрос похож на рабочий, но мало деталей, нет бюджета или сроки размытые. cold — пустое или бессмысленное сообщение, спам, «просто посмотреть», учёба без оплаты. Не завышай оценку. Если сомневаешься между hot и warm — ставь warm.\" }, { role: 'user', content: JSON.stringify({ name: $json.name, phone: $json.phone, email: $json.email, message: $json.message, source: $json.source, budget: $json.budget }) } ] }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000007",
+      "name": "Score Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        200
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Normalize Lead').first().json;\nconst ai = $input.first().json;\n\nlet content = '';\nif (ai.choices && ai.choices[0] && ai.choices[0].message) {\n  content = ai.choices[0].message.content || '';\n} else if (typeof ai.content === 'string') {\n  content = ai.content;\n} else if (typeof ai.score === 'string') {\n  content = JSON.stringify(ai);\n}\n\nconst start = content.indexOf('{');\nconst end = content.lastIndexOf('}');\nlet parsed = {};\nif (start !== -1 && end > start) {\n  try {\n    parsed = JSON.parse(content.slice(start, end + 1));\n  } catch (error) {\n    parsed = {};\n  }\n}\n\nconst allowed = new Set(['hot', 'warm', 'cold']);\nconst rawScore = String(parsed.score || '').toLowerCase();\nconst score = allowed.has(rawScore) ? rawScore : 'warm';\nconst summary = typeof parsed.summary === 'string' && parsed.summary.trim()\n  ? parsed.summary.trim()\n  : 'Не удалось разобрать ответ модели, заявка сохранена с оценкой warm.';\nconst reasons = Array.isArray(parsed.reasons)\n  ? parsed.reasons.map((item) => String(item)).filter(Boolean)\n  : [];\n\nreturn [{\n  json: {\n    received_at: lead.received_at,\n    name: lead.name,\n    phone: lead.phone,\n    email: lead.email,\n    message: lead.message,\n    source: lead.source,\n    budget: lead.budget,\n    score,\n    summary,\n    reasons,\n    ai_fallback: false,\n  },\n}];"
+      },
+      "id": "00000000-0000-4000-8000-000000000008",
+      "name": "Parse Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Normalize Lead').first().json;\nconst err = $input.first().json;\nconst reason = err.message || err.errorMessage || err.error || err.description || 'OpenAI-compatible API error';\n\nreturn [{\n  json: {\n    received_at: lead.received_at,\n    name: lead.name,\n    phone: lead.phone,\n    email: lead.email,\n    message: lead.message,\n    source: lead.source,\n    budget: lead.budget,\n    score: 'unknown',\n    summary: 'ИИ-оценка недоступна, заявка сохранена без скоринга.',\n    reasons: [String(reason)],\n    ai_fallback: true,\n  },\n}];"
+      },
+      "id": "00000000-0000-4000-8000-000000000009",
+      "name": "Fallback Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [$input.first()];"
+      },
+      "id": "00000000-0000-4000-8000-00000000000a",
+      "name": "Scored Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_NAME || 'Leads' }}",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "received_at": "={{ $json.received_at }}",
+            "name": "={{ $json.name }}",
+            "phone": "={{ $json.phone }}",
+            "email": "={{ $json.email }}",
+            "message": "={{ $json.message }}",
+            "source": "={{ $json.source }}",
+            "budget": "={{ $json.budget }}",
+            "score": "={{ $json.score }}",
+            "summary": "={{ $json.summary }}",
+            "reasons": "={{ Array.isArray($json.reasons) ? $json.reasons.join('; ') : ($json.reasons || '') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "received_at",
+              "displayName": "received_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "message",
+              "displayName": "message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "budget",
+              "displayName": "budget",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score",
+              "displayName": "score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reasons",
+              "displayName": "reasons",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-00000000000b",
+      "name": "Append to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1520,
+        200
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_ME",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "let lead = {};\ntry {\n  lead = $('Normalize Lead').first().json;\n} catch (error) {\n  lead = {};\n}\nconst item = $input.first().json;\nconst errorText = item.message || item.errorMessage || item.error || item.description || 'Unknown error';\nconsole.log('Workflow error', JSON.stringify({ error: errorText, lead: { name: lead.name, source: lead.source } }));\nreturn [{\n  json: {\n    ok: false,\n    error: String(errorText),\n    name: lead.name || null,\n    received_at: lead.received_at || new Date().toISOString(),\n  },\n}];"
+      },
+      "id": "00000000-0000-4000-8000-00000000000c",
+      "name": "Log Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: $json.error }) }}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "id": "00000000-0000-4000-8000-00000000000d",
+      "name": "Respond Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2000,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "00000000-0000-4000-8000-0000000000a2",
+              "leftValue": "={{ $json.score }}",
+              "rightValue": "hot",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-00000000000e",
+      "name": "Is Hot",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_CHAT_ID, disable_web_page_preview: true, text: '🔥 Горячая заявка\\n\\n' + 'Имя: ' + ($json.name || '—') + '\\n' + 'Телефон: ' + ($json.phone || '—') + '\\n' + 'Email: ' + ($json.email || '—') + '\\n' + 'Источник: ' + ($json.source || '—') + '\\n' + 'Бюджет: ' + ($json.budget || 'не указан') + '\\n\\n' + 'Сообщение:\\n' + ($json.message || '—') + '\\n\\n' + 'Оценка: hot\\n' + ($json.summary || '') + (Array.isArray($json.reasons) && $json.reasons.length ? '\\n' + $json.reasons.map(r => '• ' + r).join('\\n') : '') }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "00000000-0000-4000-8000-00000000000f",
+      "name": "Notify Manager",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2000,
+        80
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_CHAT_ID, disable_web_page_preview: true, text: '📋 Заявка на дожимку (' + ($json.score || 'unknown') + ')\\n\\n' + 'Имя: ' + ($json.name || '—') + '\\n' + 'Телефон: ' + ($json.phone || '—') + '\\n' + 'Email: ' + ($json.email || '—') + '\\n' + 'Источник: ' + ($json.source || '—') + '\\n' + 'Бюджет: ' + ($json.budget || 'не указан') + '\\n\\n' + 'Сообщение:\\n' + ($json.message || '—') + '\\n\\n' + ($json.summary || '') }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000010",
+      "name": "Queue Follow-up",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2000,
+        300
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, score: $('Scored Lead').first().json.score, summary: $('Scored Lead').first().json.summary }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000011",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2260,
+        180
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Lead": {
+      "main": [
+        [
+          {
+            "node": "Lead Is Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead Is Valid": {
+      "main": [
+        [
+          {
+            "node": "Score Lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Invalid Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Invalid Lead": {
+      "main": [
+        [
+          {
+            "node": "Respond Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score Lead": {
+      "main": [
+        [
+          {
+            "node": "Parse Score",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fallback Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Score": {
+      "main": [
+        [
+          {
+            "node": "Scored Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fallback Score": {
+      "main": [
+        [
+          {
+            "node": "Scored Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scored Lead": {
+      "main": [
+        [
+          {
+            "node": "Append to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Is Hot",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error": {
+      "main": [
+        [
+          {
+            "node": "Respond Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Hot": {
+      "main": [
+        [
+          {
+            "node": "Notify Manager",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Queue Follow-up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Manager": {
+      "main": [
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Follow-up": {
+      "main": [
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Moscow"
+  },
+  "staticData": null,
+  "tags": [],
+  "active": false
+}
